@@ -1,0 +1,56 @@
+{
+	"name": "@earendil-works/pi-web-server",
+	"version": "0.79.1",
+	"description": "Web server for the pi coding agent: spawns `pi --mode rpc` and bridges it to the browser over HTTP/SSE",
+	"type": "module",
+	"bin": {
+		"pi-web": "dist/cli.js"
+	},
+	"main": "./dist/index.js",
+	"types": "./dist/index.d.ts",
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"import": "./dist/index.js"
+		}
+	},
+	"files": [
+		"dist",
+		"README.md",
+		"CHANGELOG.md"
+	],
+	"scripts": {
+		"clean": "shx rm -rf dist",
+		"build": "tsgo -p tsconfig.build.json && shx chmod +x dist/cli.js",
+		"prepublishOnly": "npm run clean && npm run build"
+	},
+	"keywords": [
+		"web",
+		"server",
+		"coding-agent",
+		"ai",
+		"llm",
+		"rpc"
+	],
+	"author": "Mario Zechner",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/earendil-works/pi.git",
+		"directory": "packages/web-server"
+	},
+	"engines": {
+		"node": ">=22.19.0"
+	},
+	"dependencies": {
+		"@earendil-works/pi-agent-core": "^0.79.1",
+		"@earendil-works/pi-ai": "^0.79.1",
+		"@earendil-works/pi-coding-agent": "^0.79.1",
+		"@earendil-works/pi-web-client": "^0.79.1",
+		"chalk": "5.6.2"
+	},
+	"devDependencies": {
+		"shx": "0.4.0",
+		"typescript": "5.9.3"
+	}
+}

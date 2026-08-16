@@ -1,0 +1,51 @@
+{
+	"name": "@earendil-works/pi-web-client",
+	"version": "0.79.1",
+	"description": "Deployable browser app for the pi coding agent, served by @earendil-works/pi-web-server",
+	"type": "module",
+	"exports": {
+		"./package.json": "./package.json",
+		"./dist/*": "./dist/*"
+	},
+	"files": [
+		"dist",
+		"README.md",
+		"CHANGELOG.md"
+	],
+	"scripts": {
+		"clean": "shx rm -rf dist",
+		"build": "node scripts/build.mjs",
+		"prepublishOnly": "npm run clean && npm run build"
+	},
+	"keywords": [
+		"react",
+		"web",
+		"client",
+		"coding-agent",
+		"ai",
+		"llm"
+	],
+	"author": "Mario Zechner",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/earendil-works/pi.git",
+		"directory": "packages/web-client"
+	},
+	"engines": {
+		"node": ">=22.19.0"
+	},
+	"dependencies": {
+		"@earendil-works/pi-web-ui": "^0.79.1",
+		"highlight.js": "11.11.1",
+		"react": "19.2.7",
+		"react-dom": "19.2.7"
+	},
+	"devDependencies": {
+		"@types/react": "19.2.17",
+		"@types/react-dom": "19.2.3",
+		"esbuild": "0.28.0",
+		"shx": "0.4.0",
+		"typescript": "5.9.3"
+	}
+}
