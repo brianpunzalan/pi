@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+
 /**
  * CLI entry point for the pi web server (`pi-web`).
  *
@@ -11,6 +12,7 @@
  * prompt.
  */
 
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "@earendil-works/pi-coding-agent";
@@ -19,20 +21,76 @@ import { runWebServer } from "./web-server.ts";
 
 process.title = "pi-web";
 
+// Create a require function that works in ESM and is compatible with tsx.
+const requireForResolution = createRequire(import.meta.url);
+
+/**
+ * Find the root directory of an installed package by searching for its package.json.
+ * This works reliably in both Node.js and tsx environments.
+ */
+function findPackageRoot(packageName: string): string {
+	// First try: use require.resolve to find the main entry, then go up to package root
+	try {
+		const mainEntry = requireForResolution.resolve(packageName, { paths: [process.cwd()] });
+		// Walk up from the resolved file to find package.json
+		let current = fileURLToPath(new URL(mainEntry));
+		// If it's a directory (e.g., resolved to index.js inside it), use it directly
+		if (mainEntry.endsWith("/") || mainEntry.endsWith("index.js") || mainEntry.endsWith("index.mjs")) {
+			current = dirname(current);
+		}
+		while (current !== dirname(current)) {
+			const packageJsonPath = join(current, "package.json");
+			try {
+				// Verify this is the right package by checking its name
+				const pkg = JSON.parse(requireForResolution("fs").readFileSync(packageJsonPath, "utf-8"));
+				if (pkg.name === packageName) {
+					return current;
+				}
+			} catch {
+				// Not the right package.json or can't read it
+			}
+			current = dirname(current);
+		}
+	} catch {
+		// Fall through to manual search
+	}
+
+	// Second try: manual search from cwd
+	let searchDir = process.cwd();
+	while (searchDir !== dirname(searchDir)) {
+		const packageJsonPath = join(searchDir, "node_modules", packageName, "package.json");
+		try {
+			const fs = requireForResolution("fs");
+			const pkg = JSON.parse(fs.readFileSync(packageJsonPath, "utf-8"));
+			if (pkg.name === packageName) {
+				return dirname(packageJsonPath);
+			}
+		} catch {
+			// Continue searching
+		}
+		searchDir = dirname(searchDir);
+	}
+
+	throw new Error(`Could not find package root for: ${packageName}`);
+}
+
 /** Resolve an installed package file to an absolute path (layout-independent). */
 function resolvePackageFile(specifier: string): string {
-	return fileURLToPath(import.meta.resolve(specifier));
+	// Find the package root directory reliably across Node.js and tsx environments.
+	const packageRoot = findPackageRoot(specifier);
+	return join(packageRoot, "package.json");
 }
 
 function resolveCliPath(): string {
 	if (process.env.PI_CLI_PATH) return process.env.PI_CLI_PATH;
-	// The "." export resolves to dist/index.js; the CLI bin is its sibling dist/cli.js.
-	return join(dirname(resolvePackageFile("@earendil-works/pi-coding-agent")), "cli.js");
+	// The package.json is at the package root; the compiled CLI is at dist/cli.js.
+	return join(dirname(resolvePackageFile("@earendil-works/pi-coding-agent")), "dist", "cli.js");
 }
 
 function resolveWebRoot(): string {
 	if (process.env.PI_WEB_ROOT) return process.env.PI_WEB_ROOT;
-	return join(dirname(resolvePackageFile("@earendil-works/pi-web-client/package.json")), "dist");
+	// The package.json is at the package root; the compiled web client is at dist/.
+	return join(dirname(resolvePackageFile("@earendil-works/pi-web-client")), "dist");
 }
 
 function printHelp(): void {
