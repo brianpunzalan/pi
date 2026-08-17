@@ -19,6 +19,7 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type {
 	AgentSessionEvent,
+	JsonAgentSessionEvent,
 	RpcCommand,
 	RpcExtensionUIRequest,
 	RpcExtensionUIResponse,
@@ -29,6 +30,7 @@ import type {
 
 export type {
 	AgentSessionEvent,
+	JsonAgentSessionEvent,
 	RpcCommand,
 	RpcExtensionUIRequest,
 	RpcExtensionUIResponse,
@@ -71,7 +73,7 @@ export interface ExtensionErrorEvent {
  */
 export type WebServerEvent =
 	| WebSnapshotEvent
-	| AgentSessionEvent
+	| JsonAgentSessionEvent
 	| RpcResponse
 	| RpcExtensionUIRequest
 	| ExtensionErrorEvent;

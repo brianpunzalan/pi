@@ -22,7 +22,7 @@ import * as path from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { type RpcSessionState, VERSION } from "@earendil-works/pi-coding-agent";
-import chalk from "chalk";
+import { Logger, type LogLevel } from "./logger.ts";
 import { RpcProcess } from "./rpc-process.ts";
 
 /** Snapshot sent to each web client when it connects to the event stream. */
@@ -52,6 +52,10 @@ export interface WebServerOptions {
 	/** Optional prompt to submit once the agent is ready. */
 	initialMessage?: string;
 	initialImages?: ImageContent[];
+	/** Logger for terminal output. When omitted, one is created from {@link logLevel}. */
+	logger?: Logger;
+	/** Minimum log level for the default logger (default: "info"). */
+	logLevel?: LogLevel;
 }
 
 /** A connected SSE client. Live frames are queued until the snapshot is sent. */
@@ -83,19 +87,23 @@ function tokensMatch(provided: string, expected: string): boolean {
 	return crypto.timingSafeEqual(a, b);
 }
 
-function openInBrowser(url: string): void {
+function openInBrowser(url: string, logger: Logger): void {
 	const opener =
 		process.platform === "darwin"
 			? { command: "open", args: [url] }
 			: process.platform === "win32"
 				? { command: "cmd", args: ["/c", "start", "", url] }
 				: { command: "xdg-open", args: [url] };
+	logger.debug(`Opening browser: ${opener.command} ${url}`);
 	try {
 		const child = spawn(opener.command, opener.args, { stdio: "ignore", detached: true });
-		child.on("error", () => {});
+		child.on("error", (error) => {
+			throw error;
+		});
 		child.unref();
-	} catch {
-		// Opening the browser is best-effort; the URL is printed either way.
+	} catch (error: unknown) {
+		const message = error instanceof Error ? error.message : String(error);
+		logger.error(`Failed to open browser with ${opener.command}: ${message}`);
 	}
 }
 
@@ -148,11 +156,10 @@ function listen(server: http.Server, host: string, port: number, probe: boolean)
  */
 export async function runWebServer(options: WebServerOptions): Promise<never> {
 	const { cliPath, webRoot, cwd } = options;
+	const logger = options.logger ?? new Logger(options.logLevel);
 	if (!fs.existsSync(path.join(webRoot, "index.html"))) {
-		console.error(
-			chalk.red(
-				`Web client assets not found at ${webRoot}. Build the web-client package first (npm run build from the repo root).`,
-			),
+		logger.error(
+			`Web client assets not found at ${webRoot}. Build the web-client package first (npm run build from the repo root).`,
 		);
 		process.exit(1);
 	}
@@ -162,9 +169,11 @@ export async function runWebServer(options: WebServerOptions): Promise<never> {
 	const clients = new Set<SseClient>();
 	let shuttingDown = false;
 
-	const rpc = new RpcProcess({ cliPath, cwd, args: options.agentArgs });
+	const rpc = new RpcProcess({ cliPath, cwd, args: options.agentArgs, logger });
 
 	const broadcast = (obj: object): void => {
+		const type = "type" in obj ? String(obj.type) : "object";
+		logger.debug(`broadcast to ${clients.size} client(s): ${type}`);
 		const frame = `data: ${JSON.stringify(obj)}\n\n`;
 		for (const client of clients) {
 			if (client.res.writableEnded || client.res.destroyed) {
@@ -195,9 +204,7 @@ export async function runWebServer(options: WebServerOptions): Promise<never> {
 
 	rpc.onExit((code, signal) => {
 		if (shuttingDown) return;
-		console.error(
-			chalk.red(`Agent process exited (code ${code ?? "null"}, signal ${signal ?? "null"}). Shutting down.`),
-		);
+		logger.error(`Agent process exited (code ${code ?? "null"}, signal ${signal ?? "null"}). Shutting down.`);
 		void shutdown(code && code !== 0 ? code : 0);
 	});
 	rpc.onLine((line) => broadcast(line));
@@ -267,12 +274,14 @@ export async function runWebServer(options: WebServerOptions): Promise<never> {
 		req.socket.setTimeout(0);
 		const client: SseClient = { res, ready: false, queue: [] };
 		clients.add(client);
+		logger.debug(`SSE client connected (${clients.size} total)`);
 		req.on("close", () => {
 			clients.delete(client);
+			logger.debug(`SSE client disconnected (${clients.size} remaining)`);
 		});
 		void sendSnapshot(client).catch((error: unknown) => {
 			const message = error instanceof Error ? error.message : String(error);
-			console.error(chalk.yellow(`Failed to build session snapshot: ${message}`));
+			logger.warning(`Failed to build session snapshot: ${message}`);
 			clients.delete(client);
 			if (!res.writableEnded) res.end();
 		});
@@ -284,6 +293,7 @@ export async function runWebServer(options: WebServerOptions): Promise<never> {
 			parsed = JSON.parse(await readBody(req));
 		} catch (parseError: unknown) {
 			const message = parseError instanceof Error ? parseError.message : String(parseError);
+			logger.warning(`Failed to parse command body: ${message}`);
 			res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
 			res.end(JSON.stringify({ accepted: false, error: `Failed to parse command: ${message}` }));
 			return;
@@ -293,6 +303,9 @@ export async function runWebServer(options: WebServerOptions): Promise<never> {
 		// agent's stdin. Command responses come back on stdout and are broadcast.
 		const isExtensionResponse =
 			typeof parsed === "object" && parsed !== null && "type" in parsed && parsed.type === "extension_ui_response";
+		const type =
+			typeof parsed === "object" && parsed !== null && "type" in parsed ? String(parsed.type) : typeof parsed;
+		logger.debug(`command received: ${type}`);
 		rpc.send(parsed);
 		res.writeHead(isExtensionResponse ? 200 : 202, { "Content-Type": "application/json; charset=utf-8" });
 		res.end(JSON.stringify({ accepted: true }));
@@ -304,6 +317,7 @@ export async function runWebServer(options: WebServerOptions): Promise<never> {
 
 		if (pathname.startsWith("/api/")) {
 			if (!isAuthorized(req, url)) {
+				logger.warning(`Unauthorized request rejected: ${req.method} ${pathname}`);
 				res.writeHead(401, { "Content-Type": "application/json; charset=utf-8" });
 				res.end(JSON.stringify({ error: "Unauthorized" }));
 				return;
@@ -356,11 +370,11 @@ export async function runWebServer(options: WebServerOptions): Promise<never> {
 	registerSignalHandlers();
 
 	const url = `http://${host}:${port}/?token=${token}`;
-	console.log(`${chalk.bold("pi web")} listening on ${chalk.cyan(url)}`);
-	console.log(chalk.dim("Press Ctrl+C to stop."));
+	logger.info(`pi web listening on ${url}`);
+	logger.info("Press Ctrl+C to stop.");
 
 	if (options.open !== false) {
-		openInBrowser(url);
+		openInBrowser(url, logger);
 	}
 
 	if (options.initialMessage) {

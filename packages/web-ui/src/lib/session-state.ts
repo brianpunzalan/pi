@@ -7,7 +7,7 @@
  */
 
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { type AssistantMessage, parseStreamingJson, type ToolCall } from "@earendil-works/pi-ai";
 import type { RpcSessionState, WebServerEvent } from "./protocol.ts";
 
 /** A tool call that has started but not yet produced a final result. */
@@ -53,8 +53,102 @@ export function initialSessionState(): SessionUiState {
 	};
 }
 
-function isAssistant(message: AgentMessage): message is AssistantMessage {
-	return "role" in message && message.role === "assistant";
+type MessageUpdateEvent = Extract<WebServerEvent, { type: "message_update" }>;
+type StreamingToolCall = ToolCall & { partialJson?: string };
+
+/**
+ * Rebuild the streaming assistant message from the delta-only wire shape.
+ * `message_update` does not carry the cumulative `message` snapshot; it carries
+ * the provider delta plus cumulative usage.
+ */
+function applyMessageUpdate(message: AssistantMessage, event: MessageUpdateEvent): AssistantMessage {
+	const next: AssistantMessage = {
+		...message,
+		content: message.content.map((block) => ({ ...block })),
+		usage: event.usage,
+	};
+	const delta = event.assistantMessageEvent;
+
+	switch (delta.type) {
+		case "start":
+		case "done":
+		case "error":
+			break;
+
+		case "text_start":
+			next.content[delta.contentIndex] = { type: "text", text: "" };
+			break;
+
+		case "text_delta": {
+			const block = next.content[delta.contentIndex];
+			if (block?.type === "text") {
+				next.content[delta.contentIndex] = { ...block, text: block.text + delta.delta };
+			}
+			break;
+		}
+
+		case "text_end": {
+			const block = next.content[delta.contentIndex];
+			if (block?.type === "text") {
+				next.content[delta.contentIndex] = { ...block, text: delta.content };
+			}
+			break;
+		}
+
+		case "thinking_start":
+			next.content[delta.contentIndex] = { type: "thinking", thinking: "" };
+			break;
+
+		case "thinking_delta": {
+			const block = next.content[delta.contentIndex];
+			if (block?.type === "thinking") {
+				next.content[delta.contentIndex] = { ...block, thinking: block.thinking + delta.delta };
+			}
+			break;
+		}
+
+		case "thinking_end": {
+			const block = next.content[delta.contentIndex];
+			if (block?.type === "thinking") {
+				next.content[delta.contentIndex] = { ...block, thinking: delta.content };
+			}
+			break;
+		}
+
+		case "toolcall_start": {
+			// The JSON projection drops the cumulative partial. Some providers also
+			// carry the tool call id/name on this delta; when they don't,
+			// `toolcall_end` replaces the placeholder with the finalized ToolCall.
+			const enriched = delta as typeof delta & { id?: string; toolName?: string };
+			next.content[delta.contentIndex] = {
+				type: "toolCall",
+				id: enriched.id ?? "",
+				name: enriched.toolName ?? "",
+				arguments: {},
+				partialJson: "",
+			} as StreamingToolCall;
+			break;
+		}
+
+		case "toolcall_delta": {
+			const block = next.content[delta.contentIndex];
+			if (block?.type === "toolCall") {
+				const partialJson = `${(block as StreamingToolCall).partialJson ?? ""}${delta.delta}`;
+				next.content[delta.contentIndex] = {
+					...block,
+					arguments: parseStreamingJson<ToolCall["arguments"]>(partialJson),
+					partialJson,
+				} as StreamingToolCall;
+			}
+			break;
+		}
+
+		case "toolcall_end":
+			next.content[delta.contentIndex] = delta.toolCall;
+			break;
+	}
+
+	return next;
 }
 
 export function reduceSession(prev: SessionUiState, event: WebServerEvent): SessionUiState {
@@ -75,19 +169,28 @@ export function reduceSession(prev: SessionUiState, event: WebServerEvent): Sess
 		case "agent_start":
 			return { ...prev, isStreaming: true, errorMessage: undefined, retry: undefined };
 
-		case "message_start":
-			// Only the user message needs eager insertion; assistant/tool messages
-			// arrive via message_update / turn_end.
-			if ("role" in event.message && event.message.role === "user") {
+		case "message_start": {
+			if (!("role" in event.message)) return prev;
+			if (event.message.role === "user") {
+				// User messages need eager insertion; assistant messages stream via
+				// message_update and are committed by turn_end.
 				return { ...prev, messages: [...prev.messages, event.message] };
 			}
+			if (event.message.role === "assistant") {
+				return { ...prev, streamingMessage: event.message };
+			}
 			return prev;
+		}
 
 		case "message_update":
-			return isAssistant(event.message) ? { ...prev, streamingMessage: event.message } : prev;
+			return prev.streamingMessage
+				? { ...prev, streamingMessage: applyMessageUpdate(prev.streamingMessage, event) }
+				: prev;
 
 		case "message_end":
-			return isAssistant(event.message) ? { ...prev, streamingMessage: undefined } : prev;
+			return "role" in event.message && event.message.role === "assistant"
+				? { ...prev, streamingMessage: undefined }
+				: prev;
 
 		case "turn_end":
 			return {
@@ -128,6 +231,17 @@ export function reduceSession(prev: SessionUiState, event: WebServerEvent): Sess
 				isStreaming: event.willRetry,
 			};
 
+		case "turn_start":
+		case "agent_settled":
+		case "entry_appended":
+		case "summarization_retry_scheduled":
+		case "summarization_retry_attempt_start":
+		case "summarization_retry_finished":
+		case "bash_execution_update":
+			// These events carry no additional UI state beyond what
+			// agent_start / agent_end / compaction_* already track.
+			return prev;
+
 		case "queue_update":
 			return { ...prev, queue: { steering: event.steering, followUp: event.followUp } };
 
@@ -151,6 +265,14 @@ export function reduceSession(prev: SessionUiState, event: WebServerEvent): Sess
 
 		case "auto_retry_end":
 			return { ...prev, retry: undefined };
+
+		case "extension_error":
+			return { ...prev, errorMessage: event.error };
+
+		case "extension_ui_request":
+			// Extension dialogs/toasts are handled by useAgentSession, not the
+			// transcript reducer.
+			return prev;
 
 		case "response":
 			return reduceResponse(prev, event);

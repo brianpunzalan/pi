@@ -16,7 +16,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "@earendil-works/pi-coding-agent";
-import chalk from "chalk";
+import { Logger, parseLogLevel } from "./logger.ts";
 import { runWebServer } from "./web-server.ts";
 
 process.title = "pi-web";
@@ -99,17 +99,19 @@ function printHelp(): void {
 Usage: pi-web [server options] [agent options] [initial message]
 
 Server options:
-  --port <n>     Port to listen on (default: 3141, probing upward)
-  --host <h>     Host to bind (default: 127.0.0.1)
-  --no-open      Do not open the system browser
-  -h, --help     Show this help
+  --port <n>         Port to listen on (default: 3141, probing upward)
+  --host <h>         Host to bind (default: 127.0.0.1)
+  --no-open          Do not open the system browser
+  --log-level <l>    Log verbosity: debug|info|warning|error (default: info)
+  -h, --help         Show this help
 
 Any other options (e.g. --model, --session, --continue) are forwarded to the
 agent (pi --mode rpc). A trailing message is sent as the first prompt.
 
 Environment:
-  PI_CLI_PATH    Override the path to the agent CLI (dist/cli.js)
-  PI_WEB_ROOT    Override the path to the web client build directory`);
+  PI_CLI_PATH       Override the path to the agent CLI (dist/cli.js)
+  PI_WEB_ROOT       Override the path to the web client build directory
+  PI_WEB_LOG_LEVEL  Log verbosity (debug|info|warning|error)`);
 }
 
 function main(): void {
@@ -119,17 +121,27 @@ function main(): void {
 	let host: string | undefined;
 	let open = true;
 
+	const logger = new Logger(parseLogLevel(process.env.PI_WEB_LOG_LEVEL) ?? "info");
+
 	for (let i = 0; i < argv.length; i++) {
 		const arg = argv[i];
 		if (arg === "--port" && i + 1 < argv.length) {
 			const value = Number(argv[++i]);
 			if (!Number.isInteger(value) || value < 0 || value > 65535) {
-				console.error(chalk.red(`Invalid --port value: ${argv[i]}`));
+				logger.error(`Invalid --port value: ${argv[i]}`);
 				process.exit(1);
 			}
 			port = value;
 		} else if (arg === "--host" && i + 1 < argv.length) {
 			host = argv[++i];
+		} else if (arg === "--log-level" && i + 1 < argv.length) {
+			const value = argv[++i];
+			const level = parseLogLevel(value);
+			if (!level) {
+				logger.error(`Invalid --log-level value: ${value} (expected debug|info|warning|error)`);
+				process.exit(1);
+			}
+			logger.setLevel(level);
 		} else if (arg === "--no-open") {
 			open = false;
 		} else if (arg === "--help" || arg === "-h") {
@@ -142,7 +154,7 @@ function main(): void {
 
 	const parsed = parseArgs(rest);
 	if (parsed.fileArgs.length > 0) {
-		console.warn(chalk.yellow("@file arguments are not supported by pi-web; ignoring them."));
+		logger.warning("@file arguments are not supported by pi-web; ignoring them.");
 	}
 	const initialMessage = parsed.messages.length > 0 ? parsed.messages.join("\n") : undefined;
 	// Forward agent flags as-is; drop @file args (RPC mode rejects them).
@@ -155,7 +167,7 @@ function main(): void {
 		webRoot = resolveWebRoot();
 	} catch (error: unknown) {
 		const message = error instanceof Error ? error.message : String(error);
-		console.error(chalk.red(`Failed to locate packages: ${message}`));
+		logger.error(`Failed to locate packages: ${message}`);
 		process.exit(1);
 	}
 
@@ -168,6 +180,7 @@ function main(): void {
 		host,
 		open,
 		initialMessage,
+		logger,
 	});
 }
 

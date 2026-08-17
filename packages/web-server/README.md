@@ -14,13 +14,25 @@ internals.
 pi-web                       # open the browser at http://127.0.0.1:3141
 pi-web --port 8080           # choose a port
 pi-web --no-open             # do not open the browser
+pi-web --log-level debug     # verbose terminal logging
 pi-web --model anthropic/... # forward agent options to `pi --mode rpc`
 pi-web "fix the failing test" # send an initial prompt
 ```
 
-Server options (`--port`, `--host`, `--no-open`) are consumed by the server.
-Every other option is forwarded to the agent. A trailing message is submitted as
-the first prompt.
+Server options (`--port`, `--host`, `--no-open`, `--log-level`) are consumed
+by the server. Every other option is forwarded to the agent. A trailing message
+is submitted as the first prompt.
+
+## Logging
+
+pi-web writes timestamped, leveled logs (DEBUG, INFO, WARNING, ERROR) to the
+terminal it was started from (stderr). The minimum level is configured with
+`--log-level` or the `PI_WEB_LOG_LEVEL` environment variable; the default is
+`info`, which shows startup, warning, and error messages. `debug` additionally
+reports the RPC wire traffic (commands sent to the agent, streamed LLM events,
+SSE client connects/disconnects, and broadcasts). Tool executions, agent turn
+boundaries, extension UI requests, and transient API errors are reported at
+`info`/`warning` regardless.
 
 ## How it works
 
@@ -41,6 +53,7 @@ the page URL).
 
 - `PI_CLI_PATH` — override the resolved path to the agent CLI (`dist/cli.js`).
 - `PI_WEB_ROOT` — override the resolved path to the web client build directory.
+- `PI_WEB_LOG_LEVEL` — log verbosity: `debug`, `info`, `warning`, or `error`.
 
 ## Programmatic use
 
@@ -49,3 +62,7 @@ import { runWebServer } from "@earendil-works/pi-web-server";
 
 await runWebServer({ cliPath, webRoot, cwd: process.cwd() });
 ```
+
+The `runWebServer` options accept `logLevel` (default `"info"`) or a custom
+`logger` instance from `@earendil-works/pi-web-server` to redirect terminal
+output.
